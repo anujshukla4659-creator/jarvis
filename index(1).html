@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS</title>
+<style>
+  :root {
+    --bg: #05090f;
+    --panel: #0c1622;
+    --line: #17314a;
+    --cyan: #3fd9ff;
+    --text: #d8eefb;
+    --dim: #7f9bb0;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(circle at 50% 0%, #0b2236 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 12px;
+  }
+  .app { width: 100%; max-width: 560px; height: 100%; display: flex; flex-direction: column; gap: 10px; }
+  header { text-align: center; }
+  h1 { margin: 4px 0 0; letter-spacing: 8px; font-weight: 300; color: var(--cyan); font-size: 26px; }
+  #status { color: var(--dim); font-size: 13px; min-height: 18px; margin-top: 2px; }
+
+  .reactor-wrap { display: flex; justify-content: center; padding: 6px 0; }
+  #mic {
+    width: 110px; height: 110px; border-radius: 50%; cursor: pointer;
+    border: 2px solid var(--cyan); color: var(--cyan);
+    background: radial-gradient(circle, #0f3550 0%, #08131d 70%);
+    box-shadow: 0 0 22px rgba(63,217,255,.35), inset 0 0 18px rgba(63,217,255,.25);
+    font-size: 38px; transition: transform .15s;
+  }
+  #mic:active { transform: scale(.95); }
+  #mic.listening { animation: pulse 1.1s infinite; background: radial-gradient(circle, #1b6f94 0%, #08131d 70%); }
+  #mic.speaking { animation: pulse 0.7s infinite; border-color: #8cffb0; color: #8cffb0; }
+  @keyframes pulse {
+    0%   { box-shadow: 0 0 10px rgba(63,217,255,.4), 0 0 0 0 rgba(63,217,255,.5); }
+    70%  { box-shadow: 0 0 28px rgba(63,217,255,.7), 0 0 0 22px rgba(63,217,255,0); }
+    100% { box-shadow: 0 0 10px rgba(63,217,255,.4), 0 0 0 0 rgba(63,217,255,0); }
+  }
+
+  #log {
+    flex: 1; overflow-y: auto; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .msg { padding: 8px 12px; border-radius: 12px; max-width: 88%; line-height: 1.4; font-size: 15px; word-wrap: break-word; }
+  .msg.me { align-self: flex-end; background: #12405c; }
+  .msg.bot { align-self: flex-start; background: #101f2e; border: 1px solid var(--line); }
+  .msg a { color: var(--cyan); }
+
+  .row { display: flex; gap: 8px; }
+  input, select, button.small {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px; font-size: 15px;
+  }
+  #typed { flex: 1; min-width: 0; }
+  button.small { cursor: pointer; color: var(--cyan); }
+
+  details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+  summary { cursor: pointer; color: var(--dim); font-size: 14px; }
+  .settings { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .settings label { font-size: 13px; color: var(--dim); }
+  .settings p { margin: 0; font-size: 12px; color: var(--dim); line-height: 1.4; }
+  .settings a { color: var(--cyan); }
+  #hf { flex: 1; font-size: 16px; }
+  #hf.on { background: #12405c; box-shadow: 0 0 12px rgba(63,217,255,.5); }
+  .settings .check { display: flex; align-items: center; gap: 8px; }
+  .check input { width: auto; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>JARVIS</h1>
+    <div id="status">Mic dabao aur bolo</div>
+  </header>
+
+  <div class="reactor-wrap"><button id="mic" aria-label="Bolo">🎙️</button></div>
+
+  <div class="row"><button class="small" id="hf" type="button">🎧 Hands-free: OFF</button></div>
+
+  <div id="log"></div>
+
+  <div class="row">
+    <input id="typed" type="text" placeholder="Ya yahan type karo...">
+    <button class="small" id="send">Bhejo</button>
+  </div>
+
+  <details id="settings">
+    <summary>⚙️ Settings</summary>
+    <div class="settings">
+      <label for="apikey">Gemini API key (sirf tumhare browser me save hoti hai)</label>
+      <input id="apikey" type="password" placeholder="AIza...">
+      <label for="model">Model ka naam (agar purana band ho jaye to yahan badal do)</label>
+      <input id="model" type="text">
+      <label for="lang">Bolne ki bhasha</label>
+      <select id="lang">
+        <option value="en-IN">English / Hinglish</option>
+        <option value="hi-IN">Hindi (हिंदी)</option>
+      </select>
+      <label for="voice">Awaaz (voice) chuno</label>
+      <select id="voice"><option value="">Auto (default)</option></select>
+      <label for="rate">Bolne ki speed: <span id="rateVal">1.0</span></label>
+      <input id="rate" type="range" min="0.5" max="1.5" step="0.1" value="1">
+      <label for="pitch">Pitch (kam = bhari awaaz, zyada = patli awaaz): <span id="pitchVal">1.0</span></label>
+      <input id="pitch" type="range" min="0.5" max="1.5" step="0.1" value="1">
+      <label class="check"><input type="checkbox" id="wake"> Hands-free me pehle "Jarvis" bolna zaruri ho</label>
+      <button class="small" id="test" type="button">🔊 Awaaz test karo</button>
+      <button class="small" id="save">Save</button>
+      <p>Free key yahan se banao: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.
+         Apni key kisi ko mat dena aur code me mat likhna.</p>
+    </div>
+  </details>
+</div>
+
+<script>
+const DEFAULT_MODEL = "gemini-3.5-flash";
+
+const $ = (id) => document.getElementById(id);
+const micBtn = $("mic"), statusEl = $("status"), logEl = $("log");
+const history = [];
+let recognition = null, listening = false;
+let handsFree = false, busy = false, awaiting = false, wakeLock = null, speakId = 0, retryDelay = 300;
+const WAKE_WORDS = ["jarvis", "जार्विस", "जारविस", "जार्विश"];
+
+// ---------- Settings (localStorage me save) ----------
+function load(key, fallback) {
+  try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; }
+}
+function store(key, value) {
+  try { localStorage.setItem(key, value); } catch (e) { /* ignore */ }
+}
+$("apikey").value = load("jarvis_key", "");
+$("model").value = load("jarvis_model", DEFAULT_MODEL);
+$("lang").value = load("jarvis_lang", "en-IN");
+$("save").onclick = () => {
+  store("jarvis_key", $("apikey").value.trim());
+  store("jarvis_model", $("model").value.trim() || DEFAULT_MODEL);
+  store("jarvis_lang", $("lang").value);
+  $("settings").open = false;
+  setStatus("Settings save ho gayi ✅");
+};
+
+function setStatus(t) { statusEl.textContent = t; }
+
+// ---------- Chat log ----------
+function addMsg(who, text, link) {
+  const d = document.createElement("div");
+  d.className = "msg " + who;
+  d.textContent = text;
+  if (link) {
+    d.appendChild(document.createTextNode(" "));
+    const a = document.createElement("a");
+    a.href = link.href; a.target = "_blank"; a.rel = "noopener"; a.textContent = link.label;
+    d.appendChild(a);
+  }
+  logEl.appendChild(d);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// ---------- Bolna (text to speech) ----------
+function speak(text, link) {
+  addMsg("bot", text, link);
+  busy = true;
+  if (listening && recognition) { try { recognition.abort(); } catch (e) { /* ignore */ } }
+  if (!("speechSynthesis" in window)) { afterSpeak(); return; }
+  speechSynthesis.cancel();
+  const myId = ++speakId;
+  const lang = $("lang").value;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = lang;
+  const voices = speechSynthesis.getVoices();
+  const chosen = load("jarvis_voice", "");
+  const v = (chosen && voices.find(x => x.name === chosen)) ||
+            voices.find(x => x.lang.replace("_", "-") === lang) ||
+            voices.find(x => x.lang.startsWith(lang.slice(0, 2)));
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.rate = parseFloat(load("jarvis_rate", "1")) || 1;
+  u.pitch = parseFloat(load("jarvis_pitch", "1")) || 1;
+  u.onstart = () => { micBtn.className = "speaking"; setStatus("JARVIS bol raha hai..."); };
+  const done = () => {
+    if (myId !== speakId) return;
+    micBtn.className = "";
+    setStatus(handsFree ? "Hands-free chalu hai, bolo..." : "Mic dabao aur bolo");
+    afterSpeak();
+  };
+  u.onend = done;
+  u.onerror = done;
+  speechSynthesis.speak(u);
+}
+
+// ---------- Gemini (free dimaag) ----------
+function systemPrompt() {
+  const hindi = $("lang").value === "hi-IN";
+  return "You are JARVIS, a friendly voice assistant built by Anuj Shukla. " +
+    (hindi ? "Reply in simple Hindi written in Devanagari script. "
+           : "Reply in short simple Hinglish (Hindi written in English letters), unless the user speaks pure English. ") +
+    "Keep answers to 1-3 sentences. Do not use markdown, bullet points, emojis or special symbols, " +
+    "because your reply will be read aloud.";
+}
+
+async function askGemini(text) {
+  const key = load("jarvis_key", "");
+  if (!key) {
+    return "Pehle Settings me apni Gemini API key daalo.";
+  }
+  const model = load("jarvis_model", DEFAULT_MODEL);
+  history.push({ role: "user", parts: [{ text }] });
+  while (history.length > 10) history.splice(0, 2);
+  try {
+    const res = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt() }] },
+          contents: history
+        })
+      }
+    );
+    if (!res.ok) {
+      history.pop();
+      if (res.status === 429) return "Aaj ki free limit khatam ho gayi, thodi der baad try karo.";
+      let detail = "";
+      try {
+        const err = await res.json();
+        detail = (err.error && err.error.message) || "";
+      } catch (e) { /* ignore */ }
+      addMsg("bot", "Error " + res.status + ": " + detail.slice(0, 300));
+      return "Gemini se error aaya. Upar likha error padho.";
+    }
+    const data = await res.json();
+    const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
+    const answer = parts.map(p => p.text || "").join("").replace(/[*_#`]/g, "").trim();
+    if (!answer) { history.pop(); return "Mujhe is par jawab nahi mila."; }
+    history.push({ role: "model", parts: [{ text: answer }] });
+    return answer;
+  } catch (e) {
+    history.pop();
+    return "Internet connection check karo.";
+  }
+}
+
+// ---------- Commands ----------
+const has = (t, words) => words.some(w => t.includes(w));
+
+function openLink(href) {
+  const w = window.open(href, "_blank");
+  return w; // phone pe block ho sakta hai, isliye link bhi dikhate hain
+}
+
+async function handle(raw) {
+  const text = raw.toLowerCase().trim();
+  if (!text) { busy = false; resume(); return; }
+  addMsg("me", raw);
+
+  if (has(text, ["bye", "alvida", "अलविदा", "band ho"])) {
+    speak("Theek hai Anuj, bye! Phir milte hain.");
+    setHandsFree(false);
+  } else if (has(text, ["time", "samay", "टाइम", "समय"])) {
+    speak("Abhi time hai " + new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) + ".");
+  } else if (has(text, ["date", "tarikh", "तारीख", "aaj kaun sa din"])) {
+    speak("Aaj " + new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric", weekday: "long" }) + " hai.");
+  } else if (has(text, ["youtube", "यूट्यूब"])) {
+    const href = "https://www.youtube.com";
+    openLink(href);
+    speak("YouTube khol raha hoon.", { href, label: "Yahan tap karo" });
+  } else if (has(text, ["search", "google", "सर्च", "गूगल"])) {
+    let q = text;
+    ["jarvis", "search", "google", "karo", "सर्च", "गूगल", "करो"].forEach(w => { q = q.split(w).join(""); });
+    q = q.trim();
+    if (q) {
+      const href = "https://www.google.com/search?q=" + encodeURIComponent(q);
+      openLink(href);
+      speak(q + " search kar raha hoon.", { href, label: "Yahan tap karo" });
+    } else {
+      speak("Kya search karna hai?");
+    }
+  } else {
+    setStatus("JARVIS soch raha hai...");
+    speak(await askGemini(raw));
+  }
+}
+
+// ---------- Sunna (speech to text) ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function afterSpeak() { busy = false; resume(); }
+
+function resume(delay) {
+  if (!handsFree || busy || listening) return;
+  setTimeout(() => {
+    if (handsFree && !busy && !listening) startListening();
+  }, delay || 400);
+}
+
+function onHeard(t) {
+  const lower = t.toLowerCase();
+  retryDelay = 300;
+  if (handsFree && $("wake").checked && !awaiting) {
+    if (!WAKE_WORDS.some(w => lower.includes(w))) return; // wake word nahi bola, ignore
+    let cmd = lower;
+    WAKE_WORDS.forEach(w => { cmd = cmd.split(w).join(""); });
+    cmd = cmd.trim();
+    busy = true;
+    if (!cmd) { awaiting = true; speak("Ji, boliye."); return; }
+    handle(cmd);
+    return;
+  }
+  awaiting = false;
+  busy = true;
+  handle(t);
+}
+
+function startListening() {
+  if (!SR) {
+    setStatus("Is browser me voice nahi chalta. Chrome use karo ya type karo.");
+    return;
+  }
+  speechSynthesis.cancel();
+  recognition = new SR();
+  recognition.lang = $("lang").value;
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  recognition.onstart = () => { micBtn.className = "listening"; setStatus("Sun raha hoon..."); };
+  recognition.onresult = (e) => { onHeard(e.results[0][0].transcript); };
+  recognition.onerror = (e) => {
+    listening = false; micBtn.className = "";
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      setHandsFree(false);
+      setStatus("Mic ki permission do.");
+    } else if (e.error === "no-speech") {
+      awaiting = false;
+      setStatus(handsFree ? "Sun raha hoon..." : "Kuch sunai nahi diya, dobara try karo.");
+    } else if (e.error !== "aborted") {
+      retryDelay = 2500;
+      setStatus("Voice me error: " + e.error);
+    }
+  };
+  recognition.onend = () => {
+    listening = false;
+    if (micBtn.className === "listening") micBtn.className = "";
+    resume(retryDelay);
+  };
+  listening = true;
+  try { recognition.start(); } catch (e) { listening = false; }
+}
+
+// ---------- Hands-free mode ----------
+async function lockScreen() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) { /* ignore */ }
+}
+function unlockScreen() {
+  try { if (wakeLock) { wakeLock.release(); wakeLock = null; } } catch (e) { /* ignore */ }
+}
+
+function setHandsFree(on) {
+  if (on && !SR) {
+    setStatus("Is browser me voice nahi chalta. Chrome use karo.");
+    return;
+  }
+  handsFree = on;
+  const b = $("hf");
+  b.textContent = on ? "🎧 Hands-free: ON (band karne ko tap karo)" : "🎧 Hands-free: OFF";
+  b.className = "small" + (on ? " on" : "");
+  if (on) {
+    busy = false; awaiting = false; retryDelay = 300;
+    lockScreen();
+    startListening();
+  } else {
+    unlockScreen();
+    if (listening && recognition) { try { recognition.abort(); } catch (e) { /* ignore */ } }
+    listening = false;
+    if (micBtn.className === "listening") micBtn.className = "";
+    setStatus("Mic dabao aur bolo");
+  }
+}
+
+$("hf").onclick = () => setHandsFree(!handsFree);
+
+document.addEventListener("visibilitychange", () => {
+  if (handsFree && document.visibilityState === "visible") {
+    lockScreen();
+    busy = false;
+    resume(500);
+  }
+});
+
+micBtn.onclick = () => {
+  if (handsFree) { setHandsFree(false); return; }
+  if (listening && recognition) { recognition.stop(); return; }
+  startListening();
+};
+
+function sendTyped() {
+  const v = $("typed").value;
+  $("typed").value = "";
+  handle(v);
+}
+$("send").onclick = sendTyped;
+$("typed").addEventListener("keydown", (e) => { if (e.key === "Enter") sendTyped(); });
+
+function fillVoices() {
+  if (!("speechSynthesis" in window)) return;
+  const sel = $("voice");
+  const saved = load("jarvis_voice", "");
+  const list = speechSynthesis.getVoices().filter(v => /^(en|hi)/i.test(v.lang));
+  sel.innerHTML = "";
+  const auto = document.createElement("option");
+  auto.value = ""; auto.textContent = "Auto (default)";
+  sel.appendChild(auto);
+  list.forEach(v => {
+    const o = document.createElement("option");
+    o.value = v.name; o.textContent = v.name + " (" + v.lang + ")";
+    sel.appendChild(o);
+  });
+  sel.value = list.some(v => v.name === saved) ? saved : "";
+}
+if ("speechSynthesis" in window) {
+  speechSynthesis.onvoiceschanged = fillVoices;
+  fillVoices();
+}
+$("voice").onchange = () => store("jarvis_voice", $("voice").value);
+$("wake").checked = load("jarvis_wake", "0") === "1";
+$("wake").onchange = () => store("jarvis_wake", $("wake").checked ? "1" : "0");
+
+function bindSlider(id, valId, key) {
+  const el = $(id);
+  el.value = load(key, "1");
+  $(valId).textContent = parseFloat(el.value).toFixed(1);
+  el.oninput = () => {
+    $(valId).textContent = parseFloat(el.value).toFixed(1);
+    store(key, el.value);
+  };
+}
+bindSlider("rate", "rateVal", "jarvis_rate");
+bindSlider("pitch", "pitchVal", "jarvis_pitch");
+$("test").onclick = () => speak("Namaste Anuj, main JARVIS hoon. Meri awaaz kaisi lag rahi hai?");
+addMsg("bot", "Namaste Anuj, main JARVIS hoon. Mic dabao, ya 🎧 Hands-free chalu karo aur bas bolte jao.");
+if (!load("jarvis_key", "")) {
+  addMsg("bot", "Shuru karne se pehle ⚙️ Settings me apni free Gemini API key daalo.");
+}
+</script>
+</body>
+</html>
