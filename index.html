@@ -67,6 +67,10 @@
   .settings label { font-size: 13px; color: var(--dim); }
   .settings p { margin: 0; font-size: 12px; color: var(--dim); line-height: 1.4; }
   .settings a { color: var(--cyan); }
+  #hf { flex: 1; font-size: 16px; }
+  #hf.on { background: #12405c; box-shadow: 0 0 12px rgba(63,217,255,.5); }
+  .settings .check { display: flex; align-items: center; gap: 8px; }
+  .check input { width: auto; }
 </style>
 </head>
 <body>
@@ -77,6 +81,8 @@
   </header>
 
   <div class="reactor-wrap"><button id="mic" aria-label="Bolo">🎙️</button></div>
+
+  <div class="row"><button class="small" id="hf" type="button">🎧 Hands-free: OFF</button></div>
 
   <div id="log"></div>
 
@@ -97,6 +103,14 @@
         <option value="en-IN">English / Hinglish</option>
         <option value="hi-IN">Hindi (हिंदी)</option>
       </select>
+      <label for="voice">Awaaz (voice) chuno</label>
+      <select id="voice"><option value="">Auto (default)</option></select>
+      <label for="rate">Bolne ki speed: <span id="rateVal">1.0</span></label>
+      <input id="rate" type="range" min="0.5" max="1.5" step="0.1" value="1">
+      <label for="pitch">Pitch (kam = bhari awaaz, zyada = patli awaaz): <span id="pitchVal">1.0</span></label>
+      <input id="pitch" type="range" min="0.5" max="1.5" step="0.1" value="1">
+      <label class="check"><input type="checkbox" id="wake"> Hands-free me pehle "Jarvis" bolna zaruri ho</label>
+      <button class="small" id="test" type="button">🔊 Awaaz test karo</button>
       <button class="small" id="save">Save</button>
       <p>Free key yahan se banao: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.
          Apni key kisi ko mat dena aur code me mat likhna.</p>
@@ -111,6 +125,8 @@ const $ = (id) => document.getElementById(id);
 const micBtn = $("mic"), statusEl = $("status"), logEl = $("log");
 const history = [];
 let recognition = null, listening = false;
+let handsFree = false, busy = false, awaiting = false, wakeLock = null, speakId = 0, retryDelay = 300;
+const WAKE_WORDS = ["jarvis", "जार्विस", "जारविस", "जार्विश"];
 
 // ---------- Settings (localStorage me save) ----------
 function load(key, fallback) {
@@ -150,17 +166,31 @@ function addMsg(who, text, link) {
 // ---------- Bolna (text to speech) ----------
 function speak(text, link) {
   addMsg("bot", text, link);
-  if (!("speechSynthesis" in window)) return;
+  busy = true;
+  if (listening && recognition) { try { recognition.abort(); } catch (e) { /* ignore */ } }
+  if (!("speechSynthesis" in window)) { afterSpeak(); return; }
   speechSynthesis.cancel();
+  const myId = ++speakId;
   const lang = $("lang").value;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = lang;
   const voices = speechSynthesis.getVoices();
-  const v = voices.find(x => x.lang.replace("_", "-") === lang) ||
+  const chosen = load("jarvis_voice", "");
+  const v = (chosen && voices.find(x => x.name === chosen)) ||
+            voices.find(x => x.lang.replace("_", "-") === lang) ||
             voices.find(x => x.lang.startsWith(lang.slice(0, 2)));
-  if (v) u.voice = v;
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.rate = parseFloat(load("jarvis_rate", "1")) || 1;
+  u.pitch = parseFloat(load("jarvis_pitch", "1")) || 1;
   u.onstart = () => { micBtn.className = "speaking"; setStatus("JARVIS bol raha hai..."); };
-  u.onend = () => { micBtn.className = ""; setStatus("Mic dabao aur bolo"); };
+  const done = () => {
+    if (myId !== speakId) return;
+    micBtn.className = "";
+    setStatus(handsFree ? "Hands-free chalu hai, bolo..." : "Mic dabao aur bolo");
+    afterSpeak();
+  };
+  u.onend = done;
+  u.onerror = done;
   speechSynthesis.speak(u);
 }
 
@@ -194,10 +224,17 @@ async function askGemini(text) {
         })
       }
     );
-    if (res.status === 429) { history.pop(); return "Aaj ki free limit khatam ho gayi, thodi der baad try karo."; }
-    if (res.status === 400 || res.status === 403) { history.pop(); return "Key ya model ka naam galat lag raha hai. Settings check karo."; }
-    if (res.status === 404) { history.pop(); return "Ye model nahi mila. Settings me model ka naam badal ke dekho."; }
-    if (!res.ok) { history.pop(); return "Kuch gadbad ho gayi, dobara try karo."; }
+    if (!res.ok) {
+      history.pop();
+      if (res.status === 429) return "Aaj ki free limit khatam ho gayi, thodi der baad try karo.";
+      let detail = "";
+      try {
+        const err = await res.json();
+        detail = (err.error && err.error.message) || "";
+      } catch (e) { /* ignore */ }
+      addMsg("bot", "Error " + res.status + ": " + detail.slice(0, 300));
+      return "Gemini se error aaya. Upar likha error padho.";
+    }
     const data = await res.json();
     const parts = (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) || [];
     const answer = parts.map(p => p.text || "").join("").replace(/[*_#`]/g, "").trim();
@@ -220,11 +257,12 @@ function openLink(href) {
 
 async function handle(raw) {
   const text = raw.toLowerCase().trim();
-  if (!text) return;
+  if (!text) { busy = false; resume(); return; }
   addMsg("me", raw);
 
   if (has(text, ["bye", "alvida", "अलविदा", "band ho"])) {
     speak("Theek hai Anuj, bye! Phir milte hain.");
+    setHandsFree(false);
   } else if (has(text, ["time", "samay", "टाइम", "समय"])) {
     speak("Abhi time hai " + new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) + ".");
   } else if (has(text, ["date", "tarikh", "तारीख", "aaj kaun sa din"])) {
@@ -253,6 +291,33 @@ async function handle(raw) {
 // ---------- Sunna (speech to text) ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
+function afterSpeak() { busy = false; resume(); }
+
+function resume(delay) {
+  if (!handsFree || busy || listening) return;
+  setTimeout(() => {
+    if (handsFree && !busy && !listening) startListening();
+  }, delay || 400);
+}
+
+function onHeard(t) {
+  const lower = t.toLowerCase();
+  retryDelay = 300;
+  if (handsFree && $("wake").checked && !awaiting) {
+    if (!WAKE_WORDS.some(w => lower.includes(w))) return; // wake word nahi bola, ignore
+    let cmd = lower;
+    WAKE_WORDS.forEach(w => { cmd = cmd.split(w).join(""); });
+    cmd = cmd.trim();
+    busy = true;
+    if (!cmd) { awaiting = true; speak("Ji, boliye."); return; }
+    handle(cmd);
+    return;
+  }
+  awaiting = false;
+  busy = true;
+  handle(t);
+}
+
 function startListening() {
   if (!SR) {
     setStatus("Is browser me voice nahi chalta. Chrome use karo ya type karo.");
@@ -263,19 +328,72 @@ function startListening() {
   recognition.lang = $("lang").value;
   recognition.interimResults = false;
   recognition.maxAlternatives = 1;
-  recognition.onstart = () => { listening = true; micBtn.className = "listening"; setStatus("Sun raha hoon..."); };
-  recognition.onresult = (e) => { handle(e.results[0][0].transcript); };
+  recognition.onstart = () => { micBtn.className = "listening"; setStatus("Sun raha hoon..."); };
+  recognition.onresult = (e) => { onHeard(e.results[0][0].transcript); };
   recognition.onerror = (e) => {
     listening = false; micBtn.className = "";
-    if (e.error === "not-allowed" || e.error === "service-not-allowed") setStatus("Mic ki permission do.");
-    else if (e.error === "no-speech") setStatus("Kuch sunai nahi diya, dobara try karo.");
-    else setStatus("Voice me error: " + e.error);
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      setHandsFree(false);
+      setStatus("Mic ki permission do.");
+    } else if (e.error === "no-speech") {
+      awaiting = false;
+      setStatus(handsFree ? "Sun raha hoon..." : "Kuch sunai nahi diya, dobara try karo.");
+    } else if (e.error !== "aborted") {
+      retryDelay = 2500;
+      setStatus("Voice me error: " + e.error);
+    }
   };
-  recognition.onend = () => { listening = false; if (micBtn.className === "listening") micBtn.className = ""; };
-  recognition.start();
+  recognition.onend = () => {
+    listening = false;
+    if (micBtn.className === "listening") micBtn.className = "";
+    resume(retryDelay);
+  };
+  listening = true;
+  try { recognition.start(); } catch (e) { listening = false; }
 }
 
+// ---------- Hands-free mode ----------
+async function lockScreen() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) { /* ignore */ }
+}
+function unlockScreen() {
+  try { if (wakeLock) { wakeLock.release(); wakeLock = null; } } catch (e) { /* ignore */ }
+}
+
+function setHandsFree(on) {
+  if (on && !SR) {
+    setStatus("Is browser me voice nahi chalta. Chrome use karo.");
+    return;
+  }
+  handsFree = on;
+  const b = $("hf");
+  b.textContent = on ? "🎧 Hands-free: ON (band karne ko tap karo)" : "🎧 Hands-free: OFF";
+  b.className = "small" + (on ? " on" : "");
+  if (on) {
+    busy = false; awaiting = false; retryDelay = 300;
+    lockScreen();
+    startListening();
+  } else {
+    unlockScreen();
+    if (listening && recognition) { try { recognition.abort(); } catch (e) { /* ignore */ } }
+    listening = false;
+    if (micBtn.className === "listening") micBtn.className = "";
+    setStatus("Mic dabao aur bolo");
+  }
+}
+
+$("hf").onclick = () => setHandsFree(!handsFree);
+
+document.addEventListener("visibilitychange", () => {
+  if (handsFree && document.visibilityState === "visible") {
+    lockScreen();
+    busy = false;
+    resume(500);
+  }
+});
+
 micBtn.onclick = () => {
+  if (handsFree) { setHandsFree(false); return; }
   if (listening && recognition) { recognition.stop(); return; }
   startListening();
 };
@@ -288,8 +406,43 @@ function sendTyped() {
 $("send").onclick = sendTyped;
 $("typed").addEventListener("keydown", (e) => { if (e.key === "Enter") sendTyped(); });
 
-if ("speechSynthesis" in window) speechSynthesis.getVoices();
-addMsg("bot", "Namaste Anuj, main JARVIS hoon. Mic dabao aur bolo, ya neeche type karo.");
+function fillVoices() {
+  if (!("speechSynthesis" in window)) return;
+  const sel = $("voice");
+  const saved = load("jarvis_voice", "");
+  const list = speechSynthesis.getVoices().filter(v => /^(en|hi)/i.test(v.lang));
+  sel.innerHTML = "";
+  const auto = document.createElement("option");
+  auto.value = ""; auto.textContent = "Auto (default)";
+  sel.appendChild(auto);
+  list.forEach(v => {
+    const o = document.createElement("option");
+    o.value = v.name; o.textContent = v.name + " (" + v.lang + ")";
+    sel.appendChild(o);
+  });
+  sel.value = list.some(v => v.name === saved) ? saved : "";
+}
+if ("speechSynthesis" in window) {
+  speechSynthesis.onvoiceschanged = fillVoices;
+  fillVoices();
+}
+$("voice").onchange = () => store("jarvis_voice", $("voice").value);
+$("wake").checked = load("jarvis_wake", "0") === "1";
+$("wake").onchange = () => store("jarvis_wake", $("wake").checked ? "1" : "0");
+
+function bindSlider(id, valId, key) {
+  const el = $(id);
+  el.value = load(key, "1");
+  $(valId).textContent = parseFloat(el.value).toFixed(1);
+  el.oninput = () => {
+    $(valId).textContent = parseFloat(el.value).toFixed(1);
+    store(key, el.value);
+  };
+}
+bindSlider("rate", "rateVal", "jarvis_rate");
+bindSlider("pitch", "pitchVal", "jarvis_pitch");
+$("test").onclick = () => speak("Namaste Anuj, main JARVIS hoon. Meri awaaz kaisi lag rahi hai?");
+addMsg("bot", "Namaste Anuj, main JARVIS hoon. Mic dabao, ya 🎧 Hands-free chalu karo aur bas bolte jao.");
 if (!load("jarvis_key", "")) {
   addMsg("bot", "Shuru karne se pehle ⚙️ Settings me apni free Gemini API key daalo.");
 }
